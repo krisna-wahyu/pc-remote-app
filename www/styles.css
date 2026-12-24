@@ -271,20 +271,31 @@ code { font-family: var(--mono); font-size: .88em; background: var(--code-bg); p
 .tile.busy { opacity: .55; pointer-events: none; }
 .tile .ti.emoji { font-size: 22px; line-height: 1; }
 
-/* Pilihan lanjutan di Beranda (sub-menu / konfirmasi) */
-.menu-panel { margin-top: 20px; animation: panelIn .22s ease; }
-@keyframes panelIn { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
-.panel-head {
-  display: flex; align-items: center; gap: 10px; margin-bottom: 14px; padding: 10px 14px 10px 8px;
-  border-radius: var(--radius); border: 1px solid var(--line);
-  background: linear-gradient(170deg, var(--surface-2), var(--surface));
+/* Dropdown pilihan di Beranda: terbuka tepat di bawah tile yang diketuk, menu di bawahnya bergeser turun. */
+.tile.open { border-color: rgba(255,59,74,.6); background: linear-gradient(170deg, rgba(225,29,46,.16), var(--surface)); }
+.menu-drop {
+  grid-column: 1 / -1; overflow: hidden; padding: 12px;
+  border-radius: var(--radius); border: 1px solid rgba(255,59,74,.4);
+  background: linear-gradient(170deg, rgba(225,29,46,.10), var(--surface));
+  animation: dropIn .24s ease both; transform-origin: top;
 }
-.panel-back { flex: none; }
-.panel-title { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.panel-title strong { font-size: 17px; line-height: 1.25; }
-.panel-title small { color: var(--muted); font-size: 13px; line-height: 1.4; white-space: pre-line; }
-.panel-hint { margin: 14px 4px 0; color: var(--muted); font-size: 12px; text-align: center; }
-.menu-panel.busy .tile { opacity: .55; pointer-events: none; }
+@keyframes dropIn { from { opacity: 0; max-height: 0; padding-top: 0; padding-bottom: 0; } to { opacity: 1; max-height: 900px; } }
+.drop-head { display: flex; align-items: center; gap: 8px; margin: 0 2px 10px; }
+.drop-title { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.drop-title strong { font-size: 14px; letter-spacing: .2px; }
+.drop-title small { color: var(--muted); font-size: 12px; line-height: 1.4; white-space: pre-line; }
+.drop-back {
+  flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--surface-2); color: var(--text, #fff);
+}
+.drop-back svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.drop-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tile.mini { flex-direction: row; align-items: center; gap: 10px; min-height: 0; padding: 10px 12px; border-radius: 14px; }
+.tile.mini .ti { width: 34px; height: 34px; border-radius: 10px; flex: none; }
+.tile.mini .ti svg { width: 18px; height: 18px; }
+.tile.mini strong { font-size: 14px; }
+.tile.mini.wide { grid-column: span 2; }
+.menu-drop.busy .tile { opacity: .55; pointer-events: none; }
 .tile.loading::after {
   content: ''; position: absolute; top: 14px; right: 14px; width: 16px; height: 16px; border-radius: 50%;
   border: 2px solid rgba(255,59,74,.25); border-top-color: var(--red-2); animation: spin .7s linear infinite;

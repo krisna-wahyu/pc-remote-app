@@ -53,7 +53,7 @@ async function createVault(pin, token) {
 //   stack   = panel yang terbuka (paling atas tampil): { title, desc, rows, msgId, keep }
 //   waiting = menunggu balasan pertama bot setelah sebuah pilihan diketuk
 //   owned   = id pesan bot yang sudah diambil panel (tidak ditampilkan di chat)
-const dash = { stack: [], waiting: null, owned: new Set() };
+const dash = { stack: [], waiting: null, owned: new Set(), anchor: null, pendingAnchor: null };
 const state = {
   messages: new Map(), // id → pesan
   seq: 0,
@@ -504,11 +504,13 @@ function renderMenu(menu) {
     const t = document.createElement('button');
     t.type = 'button';
     t.className = `tile${item.wide ? ' wide' : ''}${DANGER.test(item.command) ? ' danger' : ''}`;
+    t.dataset.command = item.command;
     t.innerHTML = `<span class="ti">${iconFor(item.command)}</span><strong></strong>`;
     t.querySelector('strong').textContent = item.text;
     t.addEventListener('click', () => runCommand(item.command, item.text, t));
     grid.appendChild(t);
   }
+  renderPanel(); // menu digambar ulang (mis. info diperbarui): dropdown yang terbuka dipasang lagi
 }
 
 function updateHero() {
@@ -611,7 +613,14 @@ async function runCommand(command, label, tile) {
   setTimeout(() => tile?.classList.remove('busy'), 1500);
   if (state.project) selectProject(null); // menu Beranda dijalankan di chat Umum
   // Dari Beranda: tetap di Beranda dulu. Kalau balasannya berupa pilihan lanjutan → panel di Beranda; kalau hasil → tab Chat.
-  if (state.tab === 'home') beginDashWait(tile); else switchTab('feed');
+  if (state.tab === 'home') {
+    // Ketuk tile yang dropdown-nya sedang terbuka = tutup. Tile lain = tutup yang lama, lalu buka yang baru.
+    const wasOpen = dash.anchor === command && dash.stack.length > 0;
+    if (dash.stack.length) resetPanel();
+    if (wasOpen) return;
+    dash.pendingAnchor = command;
+    beginDashWait(tile);
+  } else switchTab('feed');
   try {
     await post('/api/tap', { command, label });
   } catch (e) {
@@ -620,20 +629,23 @@ async function runCommand(command, label, tile) {
   }
 }
 
-// ---------- Panel pilihan di Beranda ----------
+// ---------- Dropdown pilihan di Beranda ----------
+// Tile yang diketuk membuka pilihan lanjutannya tepat di bawahnya (menu di bawahnya ikut bergeser).
+// Dropdown bisa bertingkat (tombol kembali di header); hasilnya tetap tampil di tab Chat.
 const EMOJI_LEAD = /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*/u;
-const DASH_WAIT_MS = 2000;   // menunggu balasan pertama bot
+const DASH_WAIT_MS = 2000;     // menunggu balasan pertama bot
 const DASH_PROGRESS_MS = 1500; // setelah "⏳ diproses" muncul: tunggu sebentar lagi, lalu tampilkan di chat
 
-// Tombol yang layak tampil di panel: bukan navigasi ("Kembali" diganti tombol kembali panel) dan bukan penanda pilihan.
+// Tombol yang layak tampil: bukan navigasi ("Kembali" diganti tombol kembali di dropdown) dan bukan penanda pilihan.
 const panelRows = (m) => liveRows(m).map((r) => r.filter((b) => b.command !== 'noop' && !/Kembali/.test(b.text))).filter((r) => r.length);
-// Pesan bot berisi pilihan (teks tidak panjang) yang datang sebagai jawaban pilihan di Beranda → milik panel.
+// Pesan bot berisi pilihan (teks tidak panjang) yang datang sebagai jawaban pilihan di Beranda → milik dropdown.
 const claimable = (m) => m.from !== 'me' && !m.file && panelRows(m).length > 0 && plain(m.text).length <= 400;
+const dropEl = () => document.querySelector('.menu-drop');
 
 function beginDashWait(tile) {
   endDashWait();
   tile?.classList.add('loading');
-  $('#menuPanel').classList.add('busy');
+  dropEl()?.classList.add('busy');
   dash.waiting = { tile, timer: setTimeout(goChat, DASH_WAIT_MS) };
 }
 function endDashWait() {
@@ -642,7 +654,7 @@ function endDashWait() {
   clearTimeout(w.timer);
   w.tile?.classList.remove('loading');
   dash.waiting = null;
-  $('#menuPanel').classList.remove('busy');
+  dropEl()?.classList.remove('busy');
 }
 // Balasan pertama bot setelah pilihan di Beranda diketuk.
 function dashIntercept(m) {
@@ -667,6 +679,7 @@ function goChat() {
   if (state.tab === 'home') switchTab('feed');
 }
 function openPanel(m) {
+  if (!dash.stack.length) dash.anchor = dash.pendingAnchor; // tingkat pertama: menempel di tile yang diketuk
   const doc = new DOMParser().parseFromString(`<body>${m.text || ''}</body>`, 'text/html');
   const lines = (doc.body.textContent || '').split('\n').map((l) => l.trim()).filter(Boolean);
   dash.stack.push({
@@ -679,30 +692,57 @@ function openPanel(m) {
   renderPanel();
 }
 function renderPanel() {
+  const grid = $('#menuGrid');
+  grid.querySelector('.menu-drop')?.remove();
+  grid.querySelectorAll('.tile.open').forEach((t) => t.classList.remove('open'));
   const top = dash.stack[dash.stack.length - 1];
-  $('#menuRoot').hidden = !!top;
-  $('#menuPanel').hidden = !top;
-  if (!top) return;
-  $('#panelTitle').textContent = top.title;
-  const desc = $('#panelDesc');
-  desc.hidden = !top.desc;
-  desc.textContent = top.desc;
-  const grid = $('#panelGrid');
-  grid.textContent = '';
-  for (const row of top.rows) {
-    for (const btn of row) {
+  if (!top) { dash.anchor = null; return; }
+  const tiles = [...grid.querySelectorAll(':scope > .tile')];
+  const anchor = tiles.find((t) => t.dataset.command === dash.anchor);
+  if (!anchor) return; // menu belum termuat: digambar lagi setelah renderMenu
+  anchor.classList.add('open');
+  // Sisipkan setelah baris yang berisi tile itu (grid 2 kolom: tile di sebelahnya ikut satu baris).
+  const row = tiles.filter((t) => t.offsetTop === anchor.offsetTop);
+
+  const drop = document.createElement('div');
+  drop.className = 'menu-drop';
+  const head = document.createElement('div');
+  head.className = 'drop-head';
+  if (dash.stack.length > 1) {
+    const back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'drop-back';
+    back.setAttribute('aria-label', 'Kembali');
+    back.innerHTML = '<svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>';
+    back.addEventListener('click', () => { endDashWait(); dashPop(); });
+    head.appendChild(back);
+  }
+  const text = document.createElement('div');
+  text.className = 'drop-title';
+  text.innerHTML = '<strong></strong><small hidden></small>';
+  text.querySelector('strong').textContent = top.title;
+  if (top.desc) { const d = text.querySelector('small'); d.hidden = false; d.textContent = top.desc; }
+  head.appendChild(text);
+  drop.appendChild(head);
+
+  const opts = document.createElement('div');
+  opts.className = 'drop-grid';
+  for (const r of top.rows) {
+    for (const btn of r) {
       const lead = EMOJI_LEAD.exec(btn.text);
       const t = document.createElement('button');
       t.type = 'button';
-      t.className = `tile${row.length === 1 ? ' wide' : ''}${DANGER.test(btn.command) ? ' danger' : ''}`;
+      t.className = `tile mini${r.length === 1 ? ' wide' : ''}${DANGER.test(btn.command) ? ' danger' : ''}`;
       t.innerHTML = lead ? '<span class="ti emoji"></span><strong></strong>' : `<span class="ti">${iconFor(btn.command)}</span><strong></strong>`;
       if (lead) t.querySelector('.ti').textContent = lead[1];
       t.querySelector('strong').textContent = lead ? btn.text.slice(lead[0].length) : btn.text;
       t.addEventListener('click', () => panelTap(top, btn, t));
-      grid.appendChild(t);
+      opts.appendChild(t);
     }
   }
-  $('#tabHome').scrollTo({ top: $('.hero').offsetHeight + 8, behavior: 'smooth' });
+  drop.appendChild(opts);
+  row[row.length - 1].after(drop);
+  drop.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 async function panelTap(entry, btn, tile) {
   beginDashWait(tile);
@@ -717,7 +757,6 @@ async function panelTap(entry, btn, tile) {
 }
 function dashPop() { dash.stack.pop(); renderPanel(); }
 function resetPanel() { dash.stack = []; renderPanel(); }
-$('#panelBack').addEventListener('click', () => { endDashWait(); dashPop(); });
 
 async function tapButton(messageId, btn, kb) {
   if (btn.command === 'noop') return;
