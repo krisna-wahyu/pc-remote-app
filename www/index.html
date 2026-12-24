@@ -88,13 +88,8 @@
       </button>
     </header>
 
-    <div id="devBanner" class="dev-banner" hidden>
-      <div>
-        <span class="dev-label">DEV MODE</span>
-        <strong id="devProject">—</strong>
-      </div>
-      <button class="btn btn-ghost-light btn-sm" data-command="/dev_mode_exit">Keluar</button>
-    </div>
+    <!-- Pilih percakapan: Umum (menu bot) atau salah satu project yang terbuka di VS Code -->
+    <div id="projectBar" class="project-bar" role="tablist" aria-label="Pilih project" hidden></div>
 
     <!-- Cari di Aktivitas -->
     <form id="searchBar" class="search-bar" role="search" hidden>

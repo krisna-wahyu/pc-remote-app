@@ -55,6 +55,9 @@ const state = {
   info: null,
   tab: 'home',
   unread: 0,
+  project: local.get('project') || null, // percakapan yang dibuka di tab Chat: nama project, atau null = Umum
+  projects: [], // project terbuka di VS Code: [{ name, state, prompt, has }]
+  unreadBy: {}, // belum dibaca per percakapan ('' = Umum)
   conn: 'wait',
   stream: null, // AbortController SSE
   lastBeat: 0,
@@ -169,6 +172,45 @@ function dayLabel(t) {
   return d.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'long' });
 }
 const isMainMenu = (m) => m.menu && /^📋/.test(m.text || '');
+// Tiap pesan milik satu percakapan: project (nama) atau Umum (tanpa field project). Hanya yang dipilih yang tampil.
+const inView = (m) => (m.project || null) === state.project;
+const convKey = (m) => m.project || '';
+
+// Tombol pilihan bot ditampilkan seminimal mungkin (aplikasi bukan Telegram):
+//  - menu utama (📋) tidak ditampilkan sama sekali: sudah ada di tab Beranda;
+//  - tombol "Kembali / Menu" ke menu utama dibuang: tab Beranda sudah menggantikannya;
+//  - tombol pilihan hanya aktif di pesan TERAKHIR. Setelah ada pesan baru, pertanyaan pendek ("📊 Pilih status:")
+//    disembunyikan seluruhnya dan tombol di pesan hasil dibuang, jadi riwayat tidak menumpuk menu lama.
+// Baris yang hanya berisi penanda pilihan ("✔️ …", command noop) tetap tampil sebagai riwayat.
+const HIDDEN_BUTTON = new Set(['/help', '/dev_mode_exit']); // menu utama = Beranda; "keluar dev mode" = pindah chip project
+const liveRows = (m) => (m.from === 'me' || m.menu ? [] : (m.rows || []).map((r) => r.filter((b) => !HIDDEN_BUTTON.has(b.command))).filter((r) => r.length));
+const isActionable = (rows) => rows.some((r) => r.some((b) => b.command !== 'noop'));
+const isPrompt = (m) => !m.file && plain(m.text).length <= 70;
+let activeKbId = null; // id pesan terakhir yang tombolnya masih aktif
+function pickActiveKb() {
+  let last = null;
+  for (const m of state.messages.values()) {
+    if (!inView(m)) continue;
+    if (isMainMenu(m) || /^⏳/.test(m.text || '')) continue; // menu utama & status "diproses" tidak dihitung
+    if (!last || m.id > last.id) last = m;
+  }
+  return last && isActionable(liveRows(last)) ? last.id : null;
+}
+// Hitung ulang pesan mana yang tombolnya aktif; pesan yang berubah status digambar ulang.
+function reconcileKb(skipId) {
+  const prev = activeKbId;
+  activeKbId = pickActiveKb();
+  if (prev === activeKbId) return;
+  for (const id of [prev, activeKbId]) {
+    if (id == null || id === skipId) continue;
+    const m = state.messages.get(id);
+    const el = m && feed.querySelector(`.msg[data-id="${id}"]`);
+    if (!el) continue;
+    const n = buildMessage(m);
+    n.classList.add('still');
+    el.replaceWith(n);
+  }
+}
 
 function buildMessage(m) {
   const wrap = document.createElement('div');
@@ -206,18 +248,7 @@ function buildMessage(m) {
     if (m.caption) bubble.appendChild(document.createTextNode(m.caption));
   }
 
-  if (isMainMenu(m)) {
-    // Menu utama sudah ada di Beranda → cukup kartu ringkas.
-    bubble.classList.add('menu-card');
-    bubble.innerHTML = '<span>📋 Menu utama ada di Beranda</span>';
-    const b = document.createElement('button');
-    b.className = 'btn btn-primary btn-sm';
-    b.textContent = 'Buka Beranda';
-    b.addEventListener('click', () => switchTab('home'));
-    bubble.appendChild(b);
-    wrap.appendChild(bubble);
-    return wrap;
-  }
+  if (isMainMenu(m)) { wrap.hidden = true; return wrap; } // menu utama ada di Beranda
 
   // Ketikan sendiri ditampilkan apa adanya (bukan HTML); pesan bot = HTML Telegram yang disaring.
   if (m.text) bubble.appendChild(m.from === 'me' ? document.createTextNode(m.text) : richText(m.text));
@@ -227,8 +258,11 @@ function buildMessage(m) {
   bubble.appendChild(time);
   wrap.appendChild(bubble);
 
-  // PC ON (menu: true tapi bukan "📋 Menu") → tombol menu diganti satu tombol ke Beranda.
-  const rows = m.menu ? [] : m.rows || [];
+  let rows = liveRows(m);
+  if (isActionable(rows) && m.id !== activeKbId) {
+    if (isPrompt(m)) { wrap.hidden = true; return wrap; } // pilihan lama yang sudah lewat
+    rows = rows.filter((r) => r.every((b) => b.command === 'noop')); // pesan hasil: buang tombol lamanya
+  }
   if (rows.length) {
     const kb = document.createElement('div');
     kb.className = 'kb';
@@ -282,20 +316,11 @@ feedView.addEventListener('scroll', () => {
 // Pengguna menyentuh / menggulir sendiri → hentikan anggapan "sedang auto-scroll".
 for (const ev of ['touchstart', 'wheel']) feedView.addEventListener(ev, () => { autoScrollUntil = 0; }, { passive: true });
 
-// Menu utama lama disembunyikan, hanya yang terakhir tampil.
-function hideOldMenus() {
-  const menus = [...state.messages.values()].filter(isMainMenu).sort((a, b) => a.id - b.id);
-  const keep = menus.length ? menus[menus.length - 1].id : null;
-  for (const m of menus) {
-    const el = feed.querySelector(`.msg[data-id="${m.id}"]`);
-    if (el) el.hidden = m.id !== keep;
-  }
-}
-
 function renderAll() {
   feed.textContent = '';
+  activeKbId = pickActiveKb();
   let lastDay = null;
-  const list = [...state.messages.values()].sort((a, b) => a.id - b.id);
+  const list = [...state.messages.values()].filter(inView).sort((a, b) => a.id - b.id);
   for (const m of list) {
     if (dayKey(m.date) !== lastDay) {
       lastDay = dayKey(m.date);
@@ -309,10 +334,11 @@ function renderAll() {
     const e = document.createElement('p');
     e.className = 'empty';
     e.style.marginTop = '30vh';
-    e.textContent = 'Belum ada chat. Pilih menu di Beranda.';
+    e.textContent = state.project
+      ? `Belum ada percakapan di ${state.project}. Ketik prompt di bawah, dikirim ke Claude Code project ini.`
+      : 'Belum ada chat. Pilih menu di Beranda.';
     feed.appendChild(e);
   }
-  hideOldMenus();
   scrollBottom(false);
 }
 function daySep(t) {
@@ -327,11 +353,17 @@ function applyMessage(m, live) {
   if (m.deleted) {
     state.messages.delete(m.id);
     existing?.remove();
+    reconcileKb();
     return;
   }
   const isNew = !state.messages.has(m.id);
   state.messages.set(m.id, m);
+  if (!inView(m)) { // percakapan lain: tidak digambar, hanya dihitung & dikabari
+    if (live && isNew && notifiable(m)) notifyOther(m);
+    return;
+  }
   const stick = atBottom || nearBottom();
+  reconcileKb(m.id);
   const el = buildMessage(m);
   // Animasi muncul hanya untuk pesan yang benar-benar baru masuk, bukan saat pesan diedit
   // (mis. "Claude bekerja" diperbarui tiap 3 detik) atau saat riwayat dimuat ulang.
@@ -345,26 +377,84 @@ function applyMessage(m, live) {
     if (!prev || dayKey(prev.date) !== dayKey(m.date)) feed.appendChild(daySep(m.date));
     feed.appendChild(el);
   }
-  if (isMainMenu(m)) hideOldMenus();
   if (stick) scrollBottom(true);
   else if (isNew && state.tab === 'feed') setToBottom(true, true);
   if (search.open) refreshSearchSoon(); // pesan baru/berubah ikut dicari
 
-  if (live && isNew && m.from !== 'me' && !isMainMenu(m) && !/^⏳/.test(m.text || '')) {
-    if (state.tab !== 'feed') {
-      state.unread += 1;
-      updateUnread();
-      toast(plain(m.text) || (m.file ? '📷 Foto dari PC' : 'Pesan baru'));
-    }
-    if (navigator.vibrate) navigator.vibrate(20);
+  if (live && isNew && notifiable(m)) {
+    if (state.tab !== 'feed') notifyOther(m);
+    else if (navigator.vibrate) navigator.vibrate(20);
   }
 }
 
+// Pesan baru dari bot yang layak dikabari (bukan menu utama / status "diproses").
+const notifiable = (m) => m.from !== 'me' && !isMainMenu(m) && !/^⏳/.test(m.text || '');
+// Pesan di percakapan yang sedang tidak dilihat (project lain, atau tab lain): hitung belum dibaca + toast.
+function notifyOther(m) {
+  const k = convKey(m);
+  state.unreadBy[k] = (state.unreadBy[k] || 0) + 1;
+  updateUnread();
+  renderProjectBar();
+  const text = plain(m.text) || (m.file ? '📷 Foto dari PC' : 'Pesan baru');
+  toast(m.project ? `${m.project}: ${text}` : text);
+  if (navigator.vibrate) navigator.vibrate(20);
+}
+
 function updateUnread() {
+  state.unread = Object.values(state.unreadBy).reduce((a, b) => a + b, 0);
   const b = $('#unread');
   b.textContent = state.unread > 99 ? '99+' : String(state.unread);
   b.hidden = state.unread === 0;
 }
+
+// ---------- Pilih percakapan (Umum / project yang terbuka di VS Code) ----------
+const projectKey = () => state.project || '';
+function renderProjectBar() {
+  const bar = $('#projectBar');
+  bar.textContent = '';
+  const items = [{ name: null, label: 'Umum', state: 'idle' }, ...state.projects.map((p) => ({ name: p.name, label: p.name, state: p.state }))];
+  for (const it of items) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `chip ${it.state}${it.name === state.project ? ' active' : ''}`;
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', it.name === state.project ? 'true' : 'false');
+    b.innerHTML = '<i></i><span></span><b hidden></b>';
+    b.querySelector('span').textContent = it.label;
+    const n = state.unreadBy[it.name || ''] || 0;
+    if (n && it.name !== state.project) { const c = b.querySelector('b'); c.hidden = false; c.textContent = n > 99 ? '99+' : String(n); }
+    if (it.name === null) b.querySelector('i').remove(); // "Umum" tanpa titik status
+    b.addEventListener('click', () => selectProject(it.name));
+    bar.appendChild(b);
+  }
+  bar.querySelector('.chip.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+}
+function updatePlaceholder() {
+  $('#input').placeholder = state.project ? `Prompt untuk ${state.project}…` : 'Ketik balasan…';
+}
+function selectProject(name) {
+  state.project = name || null;
+  if (state.project) local.set('project', state.project); else local.del('project');
+  state.unreadBy[projectKey()] = 0;
+  updateUnread();
+  renderProjectBar();
+  updatePlaceholder();
+  renderAll();
+}
+let projectMiss = 0;
+async function loadProjects() {
+  try {
+    const r = await api('/api/projects', { timeout: 20000 });
+    state.projects = r.projects || [];
+    // Project yang dipilih sudah ditutup di VS Code (dua kali berturut-turut) → kembali ke Umum.
+    if (state.project && !state.projects.some((p) => p.name === state.project)) {
+      if (++projectMiss >= 2) { projectMiss = 0; selectProject(null); return; }
+    } else projectMiss = 0;
+    renderProjectBar();
+  } catch { /* PC tidak terjangkau: daftar lama dibiarkan */ }
+}
+// Daftar project disegarkan tiap beberapa detik selama tab Chat terbuka (status Claude per project berubah-ubah).
+setInterval(() => { if (cfg.token && state.conn === 'ok' && state.tab === 'feed' && document.visibilityState === 'visible') loadProjects(); }, 6000);
 
 // ---------- Sinkronisasi ----------
 async function sync() {
@@ -389,10 +479,7 @@ async function loadInfo() {
   $('#heroHost').textContent = info.host || 'PC';
   $('#setHost').textContent = info.host || '—';
   renderMenu(info.menu || []);
-  const dev = info.devmode;
-  renderDevBanner();
-  $('#devProject').textContent = dev ? dev.project : '';
-  $('#input').placeholder = dev ? 'Prompt untuk Claude Code…' : 'Ketik balasan…'; // nama project sudah ada di banner DEV MODE
+  updatePlaceholder();
   updateHero();
 }
 
@@ -415,10 +502,10 @@ function updateHero() {
   const h = new Date().getHours();
   $('#greeting').textContent = h < 11 ? 'Selamat pagi' : h < 15 ? 'Selamat siang' : h < 19 ? 'Selamat sore' : 'Selamat malam';
   const hero = $('.hero');
-  const dev = state.info?.devmode;
+  const working = state.projects.filter((p) => p.state === 'working').length;
   hero.classList.toggle('off', state.conn !== 'ok');
   $('#heroStatus').textContent = state.conn === 'ok'
-    ? (dev ? `Dev mode aktif · ${dev.project}` : 'PC online dan siap menerima perintah')
+    ? (working ? `Claude bekerja di ${working} project` : 'PC online dan siap menerima perintah')
     : state.conn === 'wait' ? 'Menghubungkan ke PC…' : 'PC offline atau tidak terjangkau';
 }
 
@@ -475,6 +562,7 @@ async function onEvent(ev, data) {
     setConn('ok');
     if (data.seq !== state.seq) await sync().catch(() => {});
     loadInfo().catch(() => {});
+    loadProjects();
   } else if (ev === 'change') {
     state.seq = Math.max(state.seq, data.rev || 0);
     applyMessage(data, true);
@@ -503,6 +591,7 @@ window.addEventListener('online', () => { if (cfg.token) { state.retry = 0; open
 async function runCommand(command, label, tile) {
   tile?.classList.add('busy');
   setTimeout(() => tile?.classList.remove('busy'), 1500);
+  if (state.project) selectProject(null); // menu Beranda dijalankan di chat Umum
   switchTab('feed');
   try {
     await post('/api/tap', { command, label });
@@ -513,11 +602,12 @@ async function runCommand(command, label, tile) {
 
 async function tapButton(messageId, btn, kb) {
   if (btn.command === 'noop') return;
+  if (btn.command === '/help') { switchTab('home'); return; }
   kb.classList.add('busy');
   setTimeout(() => kb.classList.remove('busy'), 6000);
   if (String(btn.command || '').startsWith('/dev_')) startClaudeMonitor(btn.text); // pilihan/izin/jawaban ke Claude
   try {
-    await post('/api/tap', { messageId, command: btn.command, label: btn.text });
+    await post('/api/tap', { messageId, command: btn.command, label: btn.text, project: state.messages.get(messageId)?.project || null });
   } catch (e) {
     kb.classList.remove('busy');
     toast(`❌ ${e.message}`);
@@ -530,11 +620,11 @@ const claudeMonitor = (() => {
   try { return window.pcNative ? window.pcNative('ClaudeMonitor') : null; } catch { return null; }
 })();
 function startClaudeMonitor(prompt) {
-  const dev = state.info && state.info.devmode;
-  if (!claudeMonitor || !dev || !cfg.token) return;
+  const project = state.project;
+  if (!claudeMonitor || !project || !cfg.token) return;
   Promise.resolve(claudeMonitor.call('start', {
     server: cfg.server, token: cfg.token, since: state.seq,
-    project: dev.project || '', prompt: String(prompt || '').slice(0, 300),
+    project, prompt: String(prompt || '').slice(0, 300),
   })).catch(() => {});
 }
 // Notifikasi diketuk → buka tab Chat (setelah PIN jika aplikasi terkunci). Dipanggil MainActivity.java.
@@ -558,7 +648,7 @@ $('#composer').addEventListener('submit', async (e) => {
   btn.disabled = true;
   startClaudeMonitor(text);
   try {
-    await post('/api/send', { text });
+    await post('/api/send', { text, project: state.project });
     input.value = '';
     autosize();
     scrollBottom(true);
@@ -602,7 +692,7 @@ $('#fileInput').addEventListener('change', async (e) => {
       method: 'POST',
       body: file,
       timeout: 120000,
-      headers: { 'X-File-Name': encodeURIComponent(file.name || 'foto.jpg'), 'X-Caption': encodeURIComponent(caption), 'Content-Type': 'application/octet-stream' },
+      headers: { 'X-File-Name': encodeURIComponent(file.name || 'foto.jpg'), 'X-Caption': encodeURIComponent(caption), 'X-Project': encodeURIComponent(state.project || ''), 'Content-Type': 'application/octet-stream' },
     });
     input.value = '';
     autosize();
@@ -611,7 +701,6 @@ $('#fileInput').addEventListener('change', async (e) => {
   }
 });
 
-$('#devBanner [data-command]').addEventListener('click', (e) => runCommand(e.currentTarget.dataset.command, 'Keluar dev mode'));
 $('#newPill').addEventListener('click', () => scrollBottom(true));
 
 // ---------- Navigasi (tab, sheet, viewer) + tombol Back Android ----------
@@ -821,7 +910,7 @@ function cancelPress() {
 }
 feed.addEventListener('pointerdown', (e) => {
   const bubble = e.target.closest('.bubble');
-  if (!bubble || bubble.classList.contains('menu-card') || e.target.closest('button, a')) return;
+  if (!bubble || e.target.closest('button, a')) return;
   cancelPress();
   press.bubble = bubble;
   press.x = e.clientX;
@@ -874,9 +963,9 @@ window.pcHandleBack = function () {
   return false;
 };
 
-// Banner DEV MODE hanya di tab Chat (tempat prompt untuk Claude diketik), tidak di Beranda / Remote.
+// Baris pilihan percakapan hanya di tab Chat.
 function renderDevBanner() {
-  $('#devBanner').hidden = !(state.info && state.info.devmode) || state.tab !== 'feed';
+  $('#projectBar').hidden = state.tab !== 'feed';
 }
 
 function showTab(tab) {
@@ -891,8 +980,10 @@ function showTab(tab) {
   $$('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   if (window.pcRemote) window.pcRemote.onTab(tab); // mulai / hentikan gambar layar PC
   if (tab === 'feed') {
-    state.unread = 0;
+    state.unreadBy[projectKey()] = 0;
     updateUnread();
+    renderProjectBar();
+    loadProjects();
     requestAnimationFrame(() => scrollBottom(false));
   }
 }

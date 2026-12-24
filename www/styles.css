@@ -203,16 +203,25 @@ code { font-family: var(--mono); font-size: .88em; background: var(--code-bg); p
 .conn-off i { background: var(--red-2); }
 @keyframes pulse { 50% { opacity: .3; } }
 
-.dev-banner {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  margin: 10px 12px 0; padding: 12px 12px 12px 16px;
-  border-radius: 16px; color: #fff;
-  background: linear-gradient(120deg, #b30f1f, var(--red-deep) 60%, #2a0308);
-  box-shadow: 0 10px 26px rgba(124,10,22,.45);
+/* Pilih percakapan: chip bergulir horizontal; titik = status Claude di project itu. */
+.project-bar {
+  display: flex; gap: 8px; padding: 10px 12px 8px; overflow-x: auto; flex: none;
+  scrollbar-width: none; -webkit-overflow-scrolling: touch;
 }
-.dev-banner > div { display: flex; flex-direction: column; min-width: 0; }
-.dev-banner strong { font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dev-label { font-size: 11px; font-weight: 800; letter-spacing: 1.4px; opacity: .8; }
+.project-bar::-webkit-scrollbar { display: none; }
+.chip {
+  display: inline-flex; align-items: center; gap: 8px; flex: none; max-width: 200px;
+  padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--muted); font: inherit; font-size: 14px; font-weight: 600;
+}
+.chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip.active { color: #fff; border-color: rgba(255,59,74,.55); background: linear-gradient(120deg, rgba(225,29,46,.38), rgba(124,10,22,.35)); }
+.chip i { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted); opacity: .5; }
+.chip.working i { background: var(--red-2); opacity: 1; animation: pulse 1.2s infinite; }
+.chip.waiting i { background: var(--warn); opacity: 1; animation: pulse .8s infinite; }
+.chip.done i { background: var(--ok); opacity: 1; }
+.chip b { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--red); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }
+.chip b[hidden] { display: none; }
 
 .view { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; position: relative; }
 #tabHome { padding: 16px 16px calc(var(--tabbar-h) + var(--safe-bottom) + 20px); }
@@ -314,8 +323,6 @@ code { font-family: var(--mono); font-size: .88em; background: var(--code-bg); p
 .kb-row button.noop { border-style: dashed; color: var(--muted); background: transparent; pointer-events: none; }
 .kb.busy button { opacity: .5; pointer-events: none; }
 
-.menu-card { display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 14px; }
-.menu-card span { flex: 1; color: var(--muted); font-size: 13px; }
 
 /* Tombol bulat "ke pesan terbaru": muncul saat chat digulir ke atas; titik merah = ada pesan baru. */
 .to-bottom {
