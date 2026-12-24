@@ -455,10 +455,12 @@ function renderProjectBar() {
   bar.querySelector('.chip.active')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 }
 function updatePlaceholder() {
+  renderClearLabel();
   $('#input').placeholder = state.project ? `Prompt untuk ${state.project}…` : 'Ketik balasan…';
 }
 function selectProject(name) {
   state.project = name || null;
+  renderClearLabel();
   if (state.project) local.set('project', state.project); else local.del('project');
   state.unreadBy[projectKey()] = 0;
   updateUnread();
@@ -605,10 +607,14 @@ async function onEvent(ev, data) {
   } else if (ev === 'projects') {
     applyProjects(data.projects); // status Claude per project berubah → langsung tampil (real time)
   } else if (ev === 'reset') {
-    // Riwayat dibersihkan (dari HP ini atau perangkat lain) → kosongkan daftar & cache foto di HP.
-    state.messages.clear();
-    renderAll();
-    clearPhoneCache();
+    // Riwayat SATU percakapan dibersihkan (dari HP ini atau perangkat lain): buang pesannya saja.
+    const project = data.project || null;
+    for (const [id, m] of state.messages) if ((m.project || null) === project) state.messages.delete(id);
+    state.unreadBy[project || ''] = 0;
+    updateUnread();
+    renderProjectBar();
+    if (project === state.project) renderAll();
+    state.seq = Math.max(state.seq, data.seq || 0);
   }
 }
 
@@ -1353,12 +1359,15 @@ function clearPhoneCache() {
 }
 const fmtBytes = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
+// Hanya percakapan yang sedang dibuka di tab Chat (Umum atau satu project); percakapan lain tidak disentuh.
+const chatName = () => (state.project ? state.project : 'Umum');
+function renderClearLabel() { $('#clearHistory').textContent = `Bersihkan riwayat chat: ${chatName()}`; }
 $('#clearHistory').addEventListener('click', async () => {
-  if (!confirm('Hapus semua riwayat chat? Pesan & foto di PC dan cache foto di HP ini ikut dihapus.')) return;
+  const name = chatName();
+  if (!confirm(`Hapus riwayat chat "${name}"? Pesan & foto percakapan ini di PC ikut dihapus. Chat lain tidak terpengaruh.`)) return;
   try {
-    await post('/api/clear');
-    const res = await clearPhoneCache();
-    toast(res && res.freedBytes > 0 ? `🧹 Riwayat & cache dibersihkan (${fmtBytes(res.freedBytes)})` : '🧹 Riwayat & cache dibersihkan');
+    await post('/api/clear', { project: state.project });
+    toast(`🧹 Riwayat chat ${name} dibersihkan`);
     closeTop();
   } catch (e) {
     toast(`❌ ${e.message}`);
