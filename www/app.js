@@ -53,7 +53,7 @@ async function createVault(pin, token) {
 //   stack   = panel yang terbuka (paling atas tampil): { title, desc, rows, msgId, keep }
 //   waiting = menunggu balasan pertama bot setelah sebuah pilihan diketuk
 //   owned   = id pesan bot yang sudah diambil panel (tidak ditampilkan di chat)
-const dash = { stack: [], waiting: null, owned: new Set(), anchor: null, pendingAnchor: null };
+const dash = { stack: [], waiting: null, owned: new Set(), anchor: null, pendingAnchor: null, lastKey: null };
 const state = {
   messages: new Map(), // id → pesan
   seq: 0,
@@ -693,10 +693,14 @@ function openPanel(m) {
 }
 function renderPanel() {
   const grid = $('#menuGrid');
-  grid.querySelector('.menu-drop')?.remove();
-  grid.querySelectorAll('.tile.open').forEach((t) => t.classList.remove('open'));
   const top = dash.stack[dash.stack.length - 1];
-  if (!top) { dash.anchor = null; return; }
+  const existing = grid.querySelector('.menu-drop');
+  // Sama dengan yang sudah tampil → biarkan (digambar ulang hanya membuat animasi mulai lagi = berkedip).
+  const key = top ? `${dash.anchor}|${dash.stack.length}|${top.title}|${top.rows.map((r) => r.map((b) => b.command).join(',')).join(';')}` : null;
+  if (existing && key && existing.dataset.key === key) return;
+  existing?.remove();
+  grid.querySelectorAll('.tile.open').forEach((t) => t.classList.remove('open'));
+  if (!top) { dash.anchor = null; dash.lastKey = null; return; }
   const tiles = [...grid.querySelectorAll(':scope > .tile')];
   const anchor = tiles.find((t) => t.dataset.command === dash.anchor);
   if (!anchor) return; // menu belum termuat: digambar lagi setelah renderMenu
@@ -705,7 +709,11 @@ function renderPanel() {
   const row = tiles.filter((t) => t.offsetTop === anchor.offsetTop);
 
   const drop = document.createElement('div');
-  drop.className = 'menu-drop';
+  // Isi yang sama digambar ulang (mis. menu dimuat ulang) → tanpa animasi & tanpa menggulir lagi.
+  const again = dash.lastKey === key;
+  drop.className = `menu-drop${again ? ' still' : ''}`;
+  drop.dataset.key = key;
+  dash.lastKey = key;
   const head = document.createElement('div');
   head.className = 'drop-head';
   if (dash.stack.length > 1) {
@@ -742,7 +750,7 @@ function renderPanel() {
   }
   drop.appendChild(opts);
   row[row.length - 1].after(drop);
-  drop.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  if (!again) requestAnimationFrame(() => drop.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
 }
 async function panelTap(entry, btn, tile) {
   beginDashWait(tile);
