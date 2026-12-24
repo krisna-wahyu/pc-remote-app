@@ -50,7 +50,7 @@ async function createVault(pin, token) {
   local.del('token'); // versi lama menyimpan token polos
 }
 // Menu di Beranda: pilihan lanjutan (sub-menu / konfirmasi) tampil sebagai panel di Beranda, bukan di chat.
-//   stack   = panel yang terbuka (paling atas tampil): { title, desc, rows, msgId, keep }
+//   stack   = panel yang terbuka (paling atas tampil): { title, desc, rows, msgId }
 //   waiting = menunggu balasan pertama bot setelah sebuah pilihan diketuk
 //   owned   = id pesan bot yang sudah diambil panel (tidak ditampilkan di chat)
 const dash = { stack: [], waiting: null, owned: new Set(), anchor: null, pendingAnchor: null, lastKey: null };
@@ -691,10 +691,10 @@ function dashIntercept(m) {
   }
   goChat(); // hasil biasa → tab Chat
 }
+// Pilihan sudah dipakai dan hasilnya tampil di chat → dropdown ditutup (kembali ke Beranda = menu rapi seperti awal).
 function goChat() {
   endDashWait();
-  const top = dash.stack[dash.stack.length - 1];
-  if (top && !top.keep) resetPanel(); // konfirmasi / pilihan sekali pakai ditutup; sub-menu tetap terbuka
+  resetPanel();
   if (state.tab === 'home') switchTab('feed');
 }
 function openPanel(m) {
@@ -706,11 +706,13 @@ function openPanel(m) {
     desc: lines.slice(1).join('\n'),
     rows: panelRows(m),
     msgId: m.id,
-    keep: isPrompt(m), // sub-menu pendek tetap terbuka setelah hasilnya muncul di chat
   });
   renderPanel();
 }
 function renderPanel() {
+  // Posisi tile hanya bisa diukur saat Beranda terlihat. Disembunyikan (mis. sedang di tab Chat) → semua offsetTop = 0,
+  // semua tile dianggap satu baris dan dropdown masuk paling bawah. Digambar nanti saat Beranda dibuka lagi.
+  if ($('#tabHome').hidden) return;
   const grid = $('#menuGrid');
   const top = dash.stack[dash.stack.length - 1];
   const existing = grid.querySelector('.menu-drop');
@@ -1186,7 +1188,7 @@ function showTab(tab) {
   if (tab !== 'feed' && search.open) closeSearch();
   $$('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   if (window.pcRemote) window.pcRemote.onTab(tab); // mulai / hentikan gambar layar PC
-  if (tab === 'home') loadProjects();
+  if (tab === 'home') { loadProjects(); renderPanel(); }
   if (tab === 'feed') {
     state.unreadBy[projectKey()] = 0;
     updateUnread();
