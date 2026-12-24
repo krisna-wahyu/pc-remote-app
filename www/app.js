@@ -123,10 +123,28 @@ const ICONS = [
   [/shutdown|power/, '<path d="M18.4 6.6a9 9 0 1 1-12.8 0M12 2v10"/>'],
   [/restart/, '<path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/>'],
 ];
-const iconFor = (command) => {
+// Ikon menurut ARTI tombol (labelnya), dipakai di dropdown: tombol dari bot sering tanpa emote dan perintahnya sama
+// untuk semuanya (mis. semua menu admin WordPress = /wp_menu), jadi nama perintah saja membuat ikonnya seragam.
+const LABEL_ICONS = [
+  [/^[\w-]+(\.[\w-]+)+$/, '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'], // nama situs (domain) dicek lebih dulu: "postmedia.com" bukan menu Posts
+  [/dashboard|home|beranda/, '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>'],
+  [/post|page|artikel|halaman|document|dokumen/, '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/>'],
+  [/media|library|gambar|image|foto|photo/, '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>'],
+  [/comment|komentar/, '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'],
+  [/appearance|theme|tema|customi[sz]e|widget|menus?$/, '<path d="M12 22a10 10 0 1 1 10-10c0 2.2-1.8 3-4 3h-2a2 2 0 0 0-1.4 3.4c.5.5.4 1.4-.2 1.9A6 6 0 0 1 12 22z"/><circle cx="7.5" cy="11" r="1"/><circle cx="12" cy="7" r="1"/><circle cx="16.5" cy="11" r="1"/>'],
+  [/plugin/, '<path d="M9 2v6M15 2v6M7 8h10v4a5 5 0 0 1-10 0z"/><path d="M12 17v5"/>'],
+  [/user|profile|pengguna/, '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>'],
+  [/tool|import|export|health|editor|alat/, '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/>'],
+  [/setting|pengaturan|option|opsi/, '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>'],
+  [/add new|tambah|baru|new\b/, '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>'],
+];
+const FALLBACK_ICON = '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>';
+const iconFor = (command, label = '') => {
+  const byLabel = label && LABEL_ICONS.find(([re]) => re.test(label.trim().toLowerCase().replace(/\s*›\s*$/, '')));
+  if (byLabel) return `<svg viewBox="0 0 24 24">${byLabel[1]}</svg>`;
   const name = command.replace(/^\//, '').split(/\s/)[0].toLowerCase();
   const hit = ICONS.find(([re]) => re.test(name));
-  return `<svg viewBox="0 0 24 24">${hit ? hit[1] : '<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>'}</svg>`;
+  return `<svg viewBox="0 0 24 24">${hit ? hit[1] : FALLBACK_ICON}</svg>`;
 };
 const DANGER = /^\/(shutdown)$/;
 
@@ -632,7 +650,8 @@ async function runCommand(command, label, tile) {
 // ---------- Dropdown pilihan di Beranda ----------
 // Tile yang diketuk membuka pilihan lanjutannya tepat di bawahnya (menu di bawahnya ikut bergeser).
 // Dropdown bisa bertingkat (tombol kembali di header); hasilnya tetap tampil di tab Chat.
-const EMOJI_LEAD = /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*/u;
+// Emote di awal teks tombol: gambar biasa (+ penyambung ZWJ / warna kulit), bendera, atau keycap (1️⃣).
+const EMOJI_LEAD = /^((?:\p{Regional_Indicator}{2})|(?:[0-9#*]\uFE0F?\u20E3)|(?:\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|[\u{1F3FB}-\u{1F3FF}])*))\s*/u;
 const DASH_WAIT_MS = 2000;     // menunggu balasan pertama bot
 const DASH_PROGRESS_MS = 1500; // setelah "⏳ diproses" muncul: tunggu sebentar lagi, lalu tampilkan di chat
 
@@ -741,7 +760,7 @@ function renderPanel() {
       const t = document.createElement('button');
       t.type = 'button';
       t.className = `tile mini${r.length === 1 ? ' wide' : ''}${DANGER.test(btn.command) ? ' danger' : ''}`;
-      t.innerHTML = lead ? '<span class="ti emoji"></span><strong></strong>' : `<span class="ti">${iconFor(btn.command)}</span><strong></strong>`;
+      t.innerHTML = lead ? '<span class="ti emoji"></span><strong></strong>' : `<span class="ti">${iconFor(btn.command, btn.text)}</span><strong></strong>`;
       if (lead) t.querySelector('.ti').textContent = lead[1];
       t.querySelector('strong').textContent = lead ? btn.text.slice(lead[0].length) : btn.text;
       t.addEventListener('click', () => panelTap(top, btn, t));
