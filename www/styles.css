@@ -269,6 +269,27 @@ code { font-family: var(--mono); font-size: .88em; background: var(--code-bg); p
 .tile.wide { grid-column: span 2; min-height: 0; flex-direction: row; align-items: center; }
 .tile.danger .ti { color: #fff; background: linear-gradient(135deg, var(--red-2), var(--red)); border: 0; box-shadow: 0 6px 16px var(--red-glow); }
 .tile.busy { opacity: .55; pointer-events: none; }
+.tile .ti.emoji { font-size: 22px; line-height: 1; }
+
+/* Pilihan lanjutan di Beranda (sub-menu / konfirmasi) */
+.menu-panel { margin-top: 20px; animation: panelIn .22s ease; }
+@keyframes panelIn { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
+.panel-head {
+  display: flex; align-items: center; gap: 10px; margin-bottom: 14px; padding: 10px 14px 10px 8px;
+  border-radius: var(--radius); border: 1px solid var(--line);
+  background: linear-gradient(170deg, var(--surface-2), var(--surface));
+}
+.panel-back { flex: none; }
+.panel-title { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.panel-title strong { font-size: 17px; line-height: 1.25; }
+.panel-title small { color: var(--muted); font-size: 13px; line-height: 1.4; white-space: pre-line; }
+.panel-hint { margin: 14px 4px 0; color: var(--muted); font-size: 12px; text-align: center; }
+.menu-panel.busy .tile { opacity: .55; pointer-events: none; }
+.tile.loading::after {
+  content: ''; position: absolute; top: 14px; right: 14px; width: 16px; height: 16px; border-radius: 50%;
+  border: 2px solid rgba(255,59,74,.25); border-top-color: var(--red-2); animation: spin .7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
 .empty { color: var(--muted); text-align: center; }
 
 /* ---------- Aktivitas ---------- */

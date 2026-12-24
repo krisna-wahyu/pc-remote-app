@@ -49,6 +49,11 @@ async function createVault(pin, token) {
   await sealToken(token, vault.key, salt);
   local.del('token'); // versi lama menyimpan token polos
 }
+// Menu di Beranda: pilihan lanjutan (sub-menu / konfirmasi) tampil sebagai panel di Beranda, bukan di chat.
+//   stack   = panel yang terbuka (paling atas tampil): { title, desc, rows, msgId, keep }
+//   waiting = menunggu balasan pertama bot setelah sebuah pilihan diketuk
+//   owned   = id pesan bot yang sudah diambil panel (tidak ditampilkan di chat)
+const dash = { stack: [], waiting: null, owned: new Set() };
 const state = {
   messages: new Map(), // id → pesan
   seq: 0,
@@ -217,6 +222,7 @@ function buildMessage(m) {
   wrap.className = `msg ${m.from === 'me' ? 'me' : 'bot'}`;
   if (/^⏳/.test(m.text || '')) wrap.classList.add('progress');
   wrap.dataset.id = m.id;
+  if (dash.owned.has(m.id)) { wrap.hidden = true; return wrap; } // pilihannya tampil di panel Beranda
 
   const bubble = document.createElement('div');
   bubble.className = 'bubble';
@@ -358,6 +364,7 @@ function applyMessage(m, live) {
   }
   const isNew = !state.messages.has(m.id);
   state.messages.set(m.id, m);
+  if (live && isNew && dash.waiting && !m.project) dashIntercept(m); // pilihan dari Beranda: panel atau chat?
   if (!inView(m)) { // percakapan lain: tidak digambar, hanya dihitung & dikabari
     if (live && isNew && notifiable(m)) notifyOther(m);
     return;
@@ -381,7 +388,7 @@ function applyMessage(m, live) {
   else if (isNew && state.tab === 'feed') setToBottom(true, true);
   if (search.open) refreshSearchSoon(); // pesan baru/berubah ikut dicari
 
-  if (live && isNew && notifiable(m)) {
+  if (live && isNew && notifiable(m) && !dash.owned.has(m.id)) {
     if (state.tab !== 'feed') notifyOther(m);
     else if (navigator.vibrate) navigator.vibrate(20);
   }
@@ -442,19 +449,25 @@ function selectProject(name) {
   renderAll();
 }
 let projectMiss = 0;
+// Daftar project terbaru (dari /api/projects atau dorongan server lewat event "projects").
+function applyProjects(list) {
+  state.projects = list || [];
+  // Project yang dipilih sudah ditutup di VS Code (dua kali berturut-turut) → kembali ke Umum.
+  if (state.project && !state.projects.some((p) => p.name === state.project)) {
+    if (++projectMiss >= 2) { projectMiss = 0; selectProject(null); updateHero(); return; }
+  } else projectMiss = 0;
+  renderProjectBar();
+  updateHero(); // ringkasan "Claude bekerja di …" di Beranda ikut diperbarui
+}
 async function loadProjects() {
   try {
-    const r = await api('/api/projects', { timeout: 20000 });
-    state.projects = r.projects || [];
-    // Project yang dipilih sudah ditutup di VS Code (dua kali berturut-turut) → kembali ke Umum.
-    if (state.project && !state.projects.some((p) => p.name === state.project)) {
-      if (++projectMiss >= 2) { projectMiss = 0; selectProject(null); return; }
-    } else projectMiss = 0;
-    renderProjectBar();
+    applyProjects((await api('/api/projects', { timeout: 20000 })).projects);
   } catch { /* PC tidak terjangkau: daftar lama dibiarkan */ }
 }
-// Daftar project disegarkan tiap beberapa detik selama tab Chat terbuka (status Claude per project berubah-ubah).
-setInterval(() => { if (cfg.token && state.conn === 'ok' && state.tab === 'feed' && document.visibilityState === 'visible') loadProjects(); }, 6000);
+// Daftar project disegarkan tiap beberapa detik selama Beranda / Chat terbuka (status Claude per project berubah-ubah).
+setInterval(() => {
+  if (cfg.token && state.conn === 'ok' && (state.tab === 'feed' || state.tab === 'home') && document.visibilityState === 'visible') loadProjects();
+}, 6000);
 
 // ---------- Sinkronisasi ----------
 async function sync() {
@@ -502,10 +515,11 @@ function updateHero() {
   const h = new Date().getHours();
   $('#greeting').textContent = h < 11 ? 'Selamat pagi' : h < 15 ? 'Selamat siang' : h < 19 ? 'Selamat sore' : 'Selamat malam';
   const hero = $('.hero');
-  const working = state.projects.filter((p) => p.state === 'working').length;
+  const busy = state.projects.filter((p) => p.state === 'working' || p.state === 'waiting');
+  const names = busy.map((p) => p.name).join(', ');
   hero.classList.toggle('off', state.conn !== 'ok');
   $('#heroStatus').textContent = state.conn === 'ok'
-    ? (working ? `Claude bekerja di ${working} project` : 'PC online dan siap menerima perintah')
+    ? (busy.length ? `Claude bekerja di ${busy.length} project: ${names}` : 'PC online dan siap menerima perintah')
     : state.conn === 'wait' ? 'Menghubungkan ke PC…' : 'PC offline atau tidak terjangkau';
 }
 
@@ -563,10 +577,13 @@ async function onEvent(ev, data) {
     if (data.seq !== state.seq) await sync().catch(() => {});
     loadInfo().catch(() => {});
     loadProjects();
+    startWatch();
   } else if (ev === 'change') {
     state.seq = Math.max(state.seq, data.rev || 0);
     applyMessage(data, true);
     refreshInfoSoon();
+  } else if (ev === 'projects') {
+    applyProjects(data.projects); // status Claude per project berubah → langsung tampil (real time)
   } else if (ev === 'reset') {
     // Riwayat dibersihkan (dari HP ini atau perangkat lain) → kosongkan daftar & cache foto di HP.
     state.messages.clear();
@@ -581,6 +598,7 @@ setInterval(() => {
 }, 5000);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && cfg.token) {
+    loadProjects();
     if (state.conn !== 'ok' || Date.now() - state.lastBeat > 25000) { state.retry = 0; openStream(); }
     updateHero();
   }
@@ -592,13 +610,114 @@ async function runCommand(command, label, tile) {
   tile?.classList.add('busy');
   setTimeout(() => tile?.classList.remove('busy'), 1500);
   if (state.project) selectProject(null); // menu Beranda dijalankan di chat Umum
-  switchTab('feed');
+  // Dari Beranda: tetap di Beranda dulu. Kalau balasannya berupa pilihan lanjutan → panel di Beranda; kalau hasil → tab Chat.
+  if (state.tab === 'home') beginDashWait(tile); else switchTab('feed');
   try {
     await post('/api/tap', { command, label });
   } catch (e) {
+    endDashWait();
     toast(`❌ ${e.message}`);
   }
 }
+
+// ---------- Panel pilihan di Beranda ----------
+const EMOJI_LEAD = /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*/u;
+const DASH_WAIT_MS = 2000;   // menunggu balasan pertama bot
+const DASH_PROGRESS_MS = 1500; // setelah "⏳ diproses" muncul: tunggu sebentar lagi, lalu tampilkan di chat
+
+// Tombol yang layak tampil di panel: bukan navigasi ("Kembali" diganti tombol kembali panel) dan bukan penanda pilihan.
+const panelRows = (m) => liveRows(m).map((r) => r.filter((b) => b.command !== 'noop' && !/Kembali/.test(b.text))).filter((r) => r.length);
+// Pesan bot berisi pilihan (teks tidak panjang) yang datang sebagai jawaban pilihan di Beranda → milik panel.
+const claimable = (m) => m.from !== 'me' && !m.file && panelRows(m).length > 0 && plain(m.text).length <= 400;
+
+function beginDashWait(tile) {
+  endDashWait();
+  tile?.classList.add('loading');
+  $('#menuPanel').classList.add('busy');
+  dash.waiting = { tile, timer: setTimeout(goChat, DASH_WAIT_MS) };
+}
+function endDashWait() {
+  const w = dash.waiting;
+  if (!w) return;
+  clearTimeout(w.timer);
+  w.tile?.classList.remove('loading');
+  dash.waiting = null;
+  $('#menuPanel').classList.remove('busy');
+}
+// Balasan pertama bot setelah pilihan di Beranda diketuk.
+function dashIntercept(m) {
+  if (m.from === 'me') return;
+  if (/^⏳/.test(m.text || '')) { // sedang diproses: beri waktu sebentar, kalau tidak ada pilihan lanjutan → chat
+    clearTimeout(dash.waiting.timer);
+    dash.waiting.timer = setTimeout(goChat, DASH_PROGRESS_MS);
+    return;
+  }
+  if (claimable(m)) {
+    dash.owned.add(m.id);
+    endDashWait();
+    openPanel(m);
+    return;
+  }
+  goChat(); // hasil biasa → tab Chat
+}
+function goChat() {
+  endDashWait();
+  const top = dash.stack[dash.stack.length - 1];
+  if (top && !top.keep) resetPanel(); // konfirmasi / pilihan sekali pakai ditutup; sub-menu tetap terbuka
+  if (state.tab === 'home') switchTab('feed');
+}
+function openPanel(m) {
+  const doc = new DOMParser().parseFromString(`<body>${m.text || ''}</body>`, 'text/html');
+  const lines = (doc.body.textContent || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  dash.stack.push({
+    title: (lines[0] || 'Pilih').replace(/[:：]\s*$/, ''),
+    desc: lines.slice(1).join('\n'),
+    rows: panelRows(m),
+    msgId: m.id,
+    keep: isPrompt(m), // sub-menu pendek tetap terbuka setelah hasilnya muncul di chat
+  });
+  renderPanel();
+}
+function renderPanel() {
+  const top = dash.stack[dash.stack.length - 1];
+  $('#menuRoot').hidden = !!top;
+  $('#menuPanel').hidden = !top;
+  if (!top) return;
+  $('#panelTitle').textContent = top.title;
+  const desc = $('#panelDesc');
+  desc.hidden = !top.desc;
+  desc.textContent = top.desc;
+  const grid = $('#panelGrid');
+  grid.textContent = '';
+  for (const row of top.rows) {
+    for (const btn of row) {
+      const lead = EMOJI_LEAD.exec(btn.text);
+      const t = document.createElement('button');
+      t.type = 'button';
+      t.className = `tile${row.length === 1 ? ' wide' : ''}${DANGER.test(btn.command) ? ' danger' : ''}`;
+      t.innerHTML = lead ? '<span class="ti emoji"></span><strong></strong>' : `<span class="ti">${iconFor(btn.command)}</span><strong></strong>`;
+      if (lead) t.querySelector('.ti').textContent = lead[1];
+      t.querySelector('strong').textContent = lead ? btn.text.slice(lead[0].length) : btn.text;
+      t.addEventListener('click', () => panelTap(top, btn, t));
+      grid.appendChild(t);
+    }
+  }
+  $('#tabHome').scrollTo({ top: $('.hero').offsetHeight + 8, behavior: 'smooth' });
+}
+async function panelTap(entry, btn, tile) {
+  beginDashWait(tile);
+  const messageId = entry.msgId; // pesan pilihan hanya bisa "dipakai" sekali oleh bot (diganti status lalu dihapus)
+  entry.msgId = null;
+  try {
+    await post('/api/tap', { messageId: messageId || undefined, command: btn.command, label: btn.text, project: null });
+  } catch (e) {
+    endDashWait();
+    toast(`❌ ${e.message}`);
+  }
+}
+function dashPop() { dash.stack.pop(); renderPanel(); }
+function resetPanel() { dash.stack = []; renderPanel(); }
+$('#panelBack').addEventListener('click', () => { endDashWait(); dashPop(); });
 
 async function tapButton(messageId, btn, kb) {
   if (btn.command === 'noop') return;
@@ -627,11 +746,32 @@ function startClaudeMonitor(prompt) {
     project, prompt: String(prompt || '').slice(0, 300),
   })).catch(() => {});
 }
-// Notifikasi diketuk → buka tab Chat (setelah PIN jika aplikasi terkunci). Dipanggil MainActivity.java.
-window.pcOpenChat = function () {
+// Notifikasi diketuk → buka tab Chat (setelah PIN jika aplikasi terkunci), langsung di chip project-nya.
+// Dipanggil MainActivity.java.
+window.pcOpenChat = function (project) {
+  if (project) { state.pendingProject = project; if (!$('#main').hidden) selectProject(project); }
   if (!$('#main').hidden) switchTab('feed');
   else state.pendingChat = true;
 };
+
+// Pemantau project (layanan Android): mengabari satu kalimat "<project> sudah selesai, silakan di-review" saat Claude
+// selesai di project yang TIDAK dikerjakan lewat aplikasi. Hanya aktif kalau sakelar di Pengaturan menyala (bawaan: ya).
+const watchEnabled = () => local.get('watchDone') !== '0';
+let watching = false;
+function startWatch() {
+  if (!claudeMonitor || !cfg.token || !watchEnabled() || watching) return;
+  watching = true;
+  Promise.resolve(claudeMonitor.call('watch', { server: cfg.server, token: cfg.token, since: state.seq }))
+    .catch(() => { watching = false; });
+}
+function stopWatch() {
+  watching = false;
+  if (claudeMonitor) Promise.resolve(claudeMonitor.call('stop')).catch(() => {});
+}
+$('#watchToggle').checked = watchEnabled();
+$('#watchToggle').addEventListener('change', (e) => {
+  if (e.target.checked) { local.del('watchDone'); startWatch(); } else { local.set('watchDone', '0'); stopWatch(); }
+});
 
 // Tombol kirim tidak boleh merebut fokus dari kotak ketik: kalau fokus pindah, keyboard HP menutup,
 // tata letak bergeser di tengah sentuhan dan klik pertama hilang (harus tekan kirim dua kali).
@@ -954,6 +1094,7 @@ msgMenu.querySelectorAll('[data-action]').forEach((btn) => btn.addEventListener(
 window.pcHandleBack = function () {
   if (!$('#lock').hidden && pin.mode === 'bio') { cancelBioSetup(); return true; }
   if ($('#main').hidden) return false;
+  if (state.tab === 'home' && !layers.length && dash.stack.length) { endDashWait(); dashPop(); return true; } // panel Beranda: satu tingkat naik
   const top = layers[layers.length - 1];
   if (top && top !== 'tab') { closeTop(); return true; } // foto, Pengaturan, menu Salin, pengaturan remote
   if (window.pcRemote && window.pcRemote.handleBack()) return true; // keluar layar penuh / tutup keyboard remote
@@ -979,6 +1120,7 @@ function showTab(tab) {
   if (tab !== 'feed' && search.open) closeSearch();
   $$('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   if (window.pcRemote) window.pcRemote.onTab(tab); // mulai / hentikan gambar layar PC
+  if (tab === 'home') loadProjects();
   if (tab === 'feed') {
     state.unreadBy[projectKey()] = 0;
     updateUnread();
@@ -1357,7 +1499,9 @@ function showConnect(error) {
 // Hapus token & PIN dari HP (putus, token ditolak, atau PIN salah terlalu sering).
 function logout(reason) {
   disableBio();
-  if (claudeMonitor) Promise.resolve(claudeMonitor.call('stop')).catch(() => {});
+  stopWatch();
+  endDashWait();
+  resetPanel();
   state.stream?.abort();
   state.stream = null;
   cfg.token = '';
@@ -1576,7 +1720,11 @@ function resumeAfterUnlock() {
   loadInfo().catch(() => {});
   sync().catch(() => {});
   openStream();
-  if (state.pendingChat) { state.pendingChat = false; switchTab('feed'); }
+  if (state.pendingChat) {
+    state.pendingChat = false;
+    if (state.pendingProject) selectProject(state.pendingProject);
+    switchTab('feed');
+  }
 }
 function closeAllLayers() {
   $('#sheet').hidden = true;

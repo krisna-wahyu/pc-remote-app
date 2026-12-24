@@ -24,7 +24,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(BiometricPlugin.class);
         super.onCreate(savedInstanceState);
         fitWebViewAboveKeyboard();
-        if (getIntent() != null && getIntent().getBooleanExtra(ClaudeMonitorService.EXTRA_OPEN_CHAT, false)) openChat(0);
+        if (getIntent() != null && getIntent().getBooleanExtra(ClaudeMonitorService.EXTRA_OPEN_CHAT, false)) openChat(getIntent().getStringExtra(ClaudeMonitorService.EXTRA_PROJECT), 0);
 
         // Tombol Back Android: tanya dulu ke aplikasi web (www/app.js → window.pcHandleBack) apakah ada
         // lapisan yang bisa ditutup (foto, Pengaturan, tab Aktivitas) — seperti navigate(-1).
@@ -57,17 +57,32 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (intent != null && intent.getBooleanExtra(ClaudeMonitorService.EXTRA_OPEN_CHAT, false)) openChat(0);
+        if (intent != null && intent.getBooleanExtra(ClaudeMonitorService.EXTRA_OPEN_CHAT, false)) openChat(intent.getStringExtra(ClaudeMonitorService.EXTRA_PROJECT), 0);
+    }
+
+    // Selama aplikasi terlihat, layanan tidak menampilkan notifikasi "selesai" (toast di aplikasi sudah cukup).
+    @Override
+    public void onStart() {
+        super.onStart();
+        ClaudeMonitorService.appVisible = true;
+    }
+
+    @Override
+    public void onStop() {
+        ClaudeMonitorService.appVisible = false;
+        super.onStop();
     }
 
     /** Buka tab Chat (www/app.js → window.pcOpenChat). Saat baru dibuka JS belum siap → coba lagi sebentar. */
-    private void openChat(int attempt) {
+    private void openChat(String project, int attempt) {
         WebView webView = getBridge() != null ? getBridge().getWebView() : null;
         if (webView == null || attempt > 20) return;
+        // project (opsional) = chip project yang langsung dibuka di tab Chat.
+        String arg = project == null || project.isEmpty() ? "" : org.json.JSONObject.quote(project);
         webView.evaluateJavascript(
-            "(function(){try{return !!(window.pcOpenChat&&(window.pcOpenChat(),true));}catch(e){return false;}})()",
+            "(function(){try{return !!(window.pcOpenChat&&(window.pcOpenChat(" + arg + "),true));}catch(e){return false;}})()",
             result -> {
-                if (!"true".equals(result)) new Handler(Looper.getMainLooper()).postDelayed(() -> openChat(attempt + 1), 500);
+                if (!"true".equals(result)) new Handler(Looper.getMainLooper()).postDelayed(() -> openChat(project, attempt + 1), 500);
             }
         );
     }

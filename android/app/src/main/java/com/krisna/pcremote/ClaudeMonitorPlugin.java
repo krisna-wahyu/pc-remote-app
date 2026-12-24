@@ -25,6 +25,39 @@ import com.getcapacitor.annotation.PermissionCallback;
 )
 public class ClaudeMonitorPlugin extends Plugin {
 
+    /** Pantau semua project (notifikasi satu kalimat saat selesai tanpa dikerjakan dari aplikasi). */
+    @PluginMethod
+    public void watch(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= 33 && getPermissionState("notifications") != PermissionState.GRANTED) {
+            requestPermissionForAlias("notifications", call, "afterWatchPermission");
+            return;
+        }
+        doWatch(call);
+    }
+
+    @PermissionCallback
+    private void afterWatchPermission(PluginCall call) { doWatch(call); }
+
+    private void doWatch(PluginCall call) {
+        String server = call.getString("server", "");
+        String token = call.getString("token", "");
+        if (server.isEmpty() || token.isEmpty()) {
+            call.reject("server/token kosong");
+            return;
+        }
+        Intent i = new Intent(getContext(), ClaudeMonitorService.class)
+            .setAction(ClaudeMonitorService.ACTION_WATCH)
+            .putExtra("server", server)
+            .putExtra("token", token)
+            .putExtra("since", call.getLong("since", 0L));
+        try {
+            ContextCompat.startForegroundService(getContext(), i);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Gagal memulai pemantau: " + e.getMessage());
+        }
+    }
+
     @PluginMethod
     public void start(PluginCall call) {
         // Android 13+: minta izin notifikasi sekali. Ditolak pun layanan tetap jalan (notifikasi tidak tampil).

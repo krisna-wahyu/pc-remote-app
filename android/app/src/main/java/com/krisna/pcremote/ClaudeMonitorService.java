@@ -36,16 +36,24 @@ import java.util.regex.Pattern;
  * Satu notifikasi berjalan yang terus diperbarui (senyap): "Terkirim" → "Claude bekerja" + langkah terbaru.
  * Selesai → notifikasi ringkasan (bunyi sekali). Butuh izin / pertanyaan → satu notifikasi (bunyi sekali).
  * Berhenti sendiri saat semua sesi selesai. Token hanya disimpan di memori.
+ *
+ * Mode "memantau" (ACTION_WATCH): layanan tetap hidup (notifikasi senyap yang minimal) dan hanya mengabari satu
+ * kalimat "<project> sudah selesai, silakan di-review" untuk project yang selesai TANPA dikerjakan lewat aplikasi
+ * (pesan bot dengan notice = "done"). Giliran yang dimulai dari aplikasi tetap memakai notifikasi lengkap di atas.
  */
 public class ClaudeMonitorService extends Service {
 
     static final String ACTION_START = "com.krisna.pcremote.MONITOR_START";
     static final String ACTION_UPDATE = "com.krisna.pcremote.MONITOR_UPDATE";
     static final String ACTION_STOP = "com.krisna.pcremote.MONITOR_STOP";
+    static final String ACTION_WATCH = "com.krisna.pcremote.MONITOR_WATCH";
     static final String EXTRA_OPEN_CHAT = "openChat";
+    static final String EXTRA_PROJECT = "project";
 
     private static final String CH_PROGRESS = "claude_progress";
     private static final String CH_ALERT = "claude_alert";
+    private static final String CH_WATCH = "claude_watch";
+    private static final int NOTICE_BASE_ID = 7900;
     private static final int ONGOING_ID = 7001;
     private static final int ACTION_ID = 7002;
     private static final int SUMMARY_BASE_ID = 7100;
@@ -62,6 +70,8 @@ public class ClaudeMonitorService extends Service {
             + "Berhenti memantau[^—]*?|Prompt tidak ditemukan[^—]*?)\\s+—\\s+(.+?)\\s+·\\s+(\\S.*)$");
 
     static volatile boolean running = false;
+    /** true selama aplikasi terlihat di layar (MainActivity) → tidak perlu notifikasi, toast di aplikasi sudah cukup. */
+    static volatile boolean appVisible = false;
 
     private static class Session {
         long sentId;
@@ -81,6 +91,7 @@ public class ClaudeMonitorService extends Service {
     private volatile String token = "";
     private volatile long seq = 0;
     private volatile boolean stopped = false;
+    private volatile boolean watchMode = false;
     private volatile HttpURLConnection current;
     private Thread worker;
     private long startedAt;
@@ -101,8 +112,12 @@ public class ClaudeMonitorService extends Service {
             progress.setShowBadge(false);
             NotificationChannel alert = new NotificationChannel(CH_ALERT, "Claude selesai / butuh tindakan", NotificationManager.IMPORTANCE_HIGH);
             alert.setDescription("Ringkasan saat Claude selesai, atau saat Claude butuh izin / bertanya");
+            NotificationChannel watch = new NotificationChannel(CH_WATCH, "Pemantau project", NotificationManager.IMPORTANCE_MIN);
+            watch.setDescription("Notifikasi senyap yang menandakan aplikasi memantau project (agar bisa mengabari saat selesai)");
+            watch.setShowBadge(false);
             nm.createNotificationChannel(progress);
             nm.createNotificationChannel(alert);
+            nm.createNotificationChannel(watch);
         }
     }
 
@@ -111,6 +126,20 @@ public class ClaudeMonitorService extends Service {
         String action = intent != null ? intent.getAction() : null;
         if (action == null || ACTION_STOP.equals(action)) {
             stopAll();
+            return START_NOT_STICKY;
+        }
+        if (ACTION_WATCH.equals(action)) {
+            server = trimSlash(intent.getStringExtra("server"));
+            token = nz(intent.getStringExtra("token"));
+            long now = System.currentTimeMillis();
+            if (!running) { seq = intent.getLongExtra("since", 0); startedAt = now; }
+            lastActivity = now;
+            watchMode = true;
+            Session cur = currentSession();
+            int type = Build.VERSION.SDK_INT >= 29 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC : 0;
+            ServiceCompat.startForeground(this, ONGOING_ID, cur != null ? ongoing(cur) : ongoingWatch(), type);
+            running = true;
+            startWorker();
             return START_NOT_STICKY;
         }
         if (ACTION_UPDATE.equals(action)) {
@@ -135,13 +164,17 @@ public class ClaudeMonitorService extends Service {
         ServiceCompat.startForeground(this, ONGOING_ID, n, type);
         running = true;
 
+        startWorker();
+        return START_NOT_STICKY;
+    }
+
+    private void startWorker() {
         if (worker == null || !worker.isAlive()) {
             stopped = false;
             worker = new Thread(this::loop, "claude-monitor");
             worker.start();
             main.postDelayed(this::watchdog, 60 * 1000);
         }
-        return START_NOT_STICKY;
     }
 
     @Override
@@ -258,6 +291,17 @@ public class ClaudeMonitorService extends Service {
 
     private void handle(JSONObject m) {
         if (stopped || "me".equals(m.optString("from")) || m.optBoolean("deleted")) return;
+        // Project selesai tanpa dikerjakan lewat aplikasi → cukup satu kalimat (hanya kalau aplikasi sedang tidak dibuka).
+        if ("done".equals(m.optString("notice"))) {
+            String project = m.optString("project", "");
+            if (!appVisible && !project.isEmpty()) {
+                notify(NOTICE_BASE_ID + (int) (m.optLong("id") % 100),
+                    base(CH_ALERT, "✅ " + project + " sudah selesai", "Silakan di-review.")
+                        .setContentIntent(openChat(project)).setAutoCancel(true)
+                        .setPriority(NotificationCompat.PRIORITY_HIGH).setCategory(NotificationCompat.CATEGORY_MESSAGE).build());
+            }
+            return;
+        }
         String html = m.optString("text", "");
         if (html.isEmpty()) return;
         String plain = toPlain(html);
@@ -339,13 +383,15 @@ public class ClaudeMonitorService extends Service {
         notify(SUMMARY_BASE_ID + (int) (s.sentId % 800), alert(title, body, sub));
         cancel(ACTION_ID);
         touch();
-        if (latestActive() == null) stopAll();
-        else refreshOngoing();
+        if (latestActive() == null) {
+            if (watchMode) { sessions.clear(); refreshOngoing(); } // tetap memantau, tinggal notifikasi senyap
+            else stopAll();
+        } else refreshOngoing();
     }
 
     private void refreshOngoing() {
         Session s = currentSession();
-        notify(ONGOING_ID, s != null ? ongoing(s) : ongoingWaiting());
+        notify(ONGOING_ID, s != null ? ongoing(s) : watchMode ? ongoingWatch() : ongoingWaiting());
     }
 
     // Yang paling relevan: sesi yang sedang dikerjakan, kalau tidak ada → sesi terbaru yang belum selesai.
@@ -388,13 +434,14 @@ public class ClaudeMonitorService extends Service {
         if (stopped) return;
         long now = System.currentTimeMillis();
         boolean noSession = sessions.isEmpty() && now - startedAt > NO_SESSION_LIMIT_MS;
-        if (noSession || now - lastActivity > IDLE_LIMIT_MS) { stopAll(); return; }
+        if (!watchMode && (noSession || now - lastActivity > IDLE_LIMIT_MS)) { stopAll(); return; }
         main.postDelayed(this::watchdog, 60 * 1000);
     }
 
     private void stopAll() {
         stopped = true;
         running = false;
+        watchMode = false;
         closeCurrent();
         main.removeCallbacksAndMessages(null);
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
@@ -403,11 +450,22 @@ public class ClaudeMonitorService extends Service {
 
     // ---------------------------------------------------------------- notifikasi
 
-    private PendingIntent openChat() {
+    private PendingIntent openChat() { return openChat(""); }
+
+    // project tidak kosong → aplikasi langsung membuka chip project itu.
+    private PendingIntent openChat(String project) {
         Intent i = new Intent(this, MainActivity.class)
             .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            .putExtra(EXTRA_OPEN_CHAT, true);
-        return PendingIntent.getActivity(this, 1, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            .putExtra(EXTRA_OPEN_CHAT, true)
+            .putExtra(EXTRA_PROJECT, project);
+        int code = project.isEmpty() ? 1 : 100 + (project.hashCode() & 0xffff);
+        return PendingIntent.getActivity(this, code, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private Notification ongoingWatch() {
+        return base(CH_WATCH, "PC Remote memantau project", "Kamu dikabari saat Claude selesai di project yang terbuka")
+            .setOngoing(true).setOnlyAlertOnce(true).setSilent(true).setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_MIN).build();
     }
 
     private Notification ongoingWaiting() {
